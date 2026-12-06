@@ -72,8 +72,8 @@ async function decodeSpeechAudio(blob){
   return mono;
 }
 
-async function captureSpeechAudio(onError){
-  const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true},video:false});
+async function captureSpeechAudio(onError,getStream=()=>navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true},video:false})){
+  const stream=await getStream();
   let recorder,stopped=false,pieces=[],finish=null,fail=null;
   const release=()=>stream.getTracks().forEach(track=>track.stop());
   try{
@@ -177,17 +177,24 @@ function createLocalVoiceInput({append,onUpdate,engine=createLocalTranscriber(),
 
 const status=document.querySelector('#status'),result=document.querySelector('#result');
 document.querySelector('#run').onclick=async()=>{
-const engine=createLocalTranscriber();const started=performance.now();
+const engine=createLocalTranscriber();const started=performance.now();const context=new AudioContext();await context.resume();
 try{
 status.textContent='Загружаю модуль';
 await engine.load(p=>status.textContent='Загрузка: '+p.file+' '+Math.round(p.loaded/1048576)+' МБ');
 status.textContent='Модуль готов. Загружаю тестовую запись';
 const response=await fetch('https://huggingface.co/datasets/egnch/tiny-voca-ru-dataset/resolve/main/references/F3_s0.wav');
 if(!response.ok)throw Error('sample HTTP '+response.status);
-const audio=await decodeSpeechAudio(await response.blob());
+const blob=await response.blob();
+const buffer=await context.decodeAudioData(await blob.arrayBuffer());
+const source=context.createBufferSource(),destination=context.createMediaStreamDestination();
+source.buffer=buffer;source.connect(destination);
+const recording=await captureSpeechAudio(error=>{status.textContent='Recorder error: '+error.message;},()=>Promise.resolve(destination.stream));
+status.textContent='Проверяю запись через MediaRecorder без звука в динамиках';
+await new Promise(resolve=>{source.onended=resolve;source.start();});
+const audio=await recording.stop();await context.close();
 status.textContent='Распознаю '+(audio.length/16000).toFixed(2)+' секунд русской речи';
 const text=await engine.transcribe(audio);result.textContent=text;
 status.textContent='ГОТОВО за '+((performance.now()-started)/1000).toFixed(1)+' с';
-}catch(error){status.textContent='ОШИБКА: '+error.message;}finally{engine.destroy();}
+}catch(error){status.textContent='ОШИБКА: '+error.message;}finally{engine.destroy();if(context.state!=='closed')await context.close();}
 };
 </script>
