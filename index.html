@@ -34,6 +34,8 @@
 .search-field{display:flex;align-items:center;gap:14px;min-width:0;flex:1}.search-field>.icon{color:#7c8f9c;flex-shrink:0;transition:color .18s,transform .18s}.search-mic{border:0;background:transparent;box-shadow:none;width:36px;height:40px;padding:8px;color:#527084}.search-mic:hover{background:#edf2f5}.search-mic.recording{background:#fff0f2;color:#9c3441}.search-mic:focus-visible{outline:2px solid #b59b62;outline-offset:-2px}.search-form.has-query .search-field>.icon{color:#395c74}.search-form.is-typing .search-field>.icon{color:#957b43;transform:scale(1.09)}
 @media(max-width:580px){.search-field{gap:7px}.search-field>.icon{display:none}.search-mic{width:34px;padding:7px}.search-form input{font-size:14px}}
 @media(prefers-reduced-motion:reduce){.search-field>.icon{transition:none;transform:none!important}}
+
+.voice-diagnostics{display:flex;align-items:center;gap:12px;margin-top:8px}.voice-level{width:90px;height:13px;accent-color:#578d71}.voice-device{max-width:min(100%,360px);padding:5px 8px;border:1px solid #dfe7ed;border-radius:6px;background:#f7f9fa;color:#50697a;font-size:11px}.voice-review{margin-top:9px;color:#627d8e;font-size:11px}.voice-review summary{cursor:pointer;width:fit-content}.voice-review audio{display:block;width:min(100%,360px);height:34px;margin-top:10px}.voice-review p{margin:6px 0}.voice-review[hidden],.voice-level[hidden],.voice-device[hidden]{display:none}
 </style></head>
 <body>
 <a href="#main" class="skip">К содержанию</a>
@@ -41,7 +43,7 @@
   <a href="#/" class="brand"><svg class="seal" viewBox="0 0 80 90" fill="none" aria-hidden="true"><path d="M40 4 70 15v31c0 18-13 30-30 38C23 76 10 64 10 46V15Z" stroke="currentColor" stroke-width="1.5"/><path d="M40 14 61 22v23c0 13-9 23-21 29-12-6-21-16-21-29V22Z" stroke="currentColor" opacity=".45"/><path d="M40 27v33m-13 1h26M24 37h32M40 25l-4 5h8ZM25 38l-8 13h16Zm30 0-8 13h16Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 51a8 7 0 0 0 16 0M47 51a8 7 0 0 0 16 0" stroke="currentColor"/></svg><span>ПРОКУРАТУРА<small>РОССИЙСКОГО ОКРУГА</small></span></a>
   <div class="sidebar-rule"></div><p class="nav-caption">ПРАВОВАЯ СИСТЕМА</p>
   <nav id="navigation"></nav>
-  <div class="sidebar-bottom"><span class="rp-tag">RUSSIA ONLINE</span><p>Пресненский</p><small>Справочник игрового законодательства</small><div class="sidebar-rule"></div><span class="version">ЗАКОНКА РО <span>v.2.3</span></span></div>
+  <div class="sidebar-bottom"><span class="rp-tag">RUSSIA ONLINE</span><p>Пресненский</p><small>Справочник игрового законодательства</small><div class="sidebar-rule"></div><span class="version">ЗАКОНКА РО <span>v.2.4</span></span></div>
 </aside>
 <div class="shell"><header class="topbar"><a class="mobile-brand" href="#/">ЗАКОНКА РО</a><div class="breadcrumbs">ПРАВОВАЯ СИСТЕМА <span>/</span> <b id="crumb">Законодательная база</b></div><div class="snapshot">Импорт базы <b>07.12.2026</b></div></header><main id="main" tabindex="-1"></main><footer>Законодательство игрового проекта «Россия Онлайн»<span>Источники: forum.russia.online</span></footer></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -240,13 +242,13 @@ async function localSpeechWorker(){
         env.allowLocalModels=false;
         env.backends.onnx.wasm.numThreads=1;
         env.backends.onnx.wasm.proxy=false;
-        transcriber=await pipeline('automatic-speech-recognition','onnx-community/whisper-tiny',{
-          revision:'ff4177021cc41f7db950912b73ea4fdf7d01d8e7',device:'wasm',dtype:'q8',
+        transcriber=await pipeline('automatic-speech-recognition','onnx-community/whisper-small',{
+          revision:'36050c46d777d46dc4b5f43f6d90574fc38f8732',device:'wasm',dtype:'q8',
           progress_callback:p=>{if(p.status==='progress')self.postMessage({type:'progress',file:p.file,loaded:p.loaded,total:p.total});}
         });
         self.postMessage({type:'ready'});
       }else if(data.type==='transcribe'){
-        const result=await transcriber(data.audio,{language:'russian',task:'transcribe',chunk_length_s:30,stride_length_s:5});
+        const result=await transcriber(data.audio,{language:'russian',task:'transcribe',chunk_length_s:30,stride_length_s:5,max_new_tokens:256});
         self.postMessage({type:'result',text:result.text});
       }
     }catch(error){self.postMessage({type:'error',message:String(error.message||error)});}
@@ -304,11 +306,22 @@ async function decodeSpeechAudio(blob){
   return mono;
 }
 
-async function captureSpeechAudio(onError,getStream=()=>navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true},video:false})){
+async function captureSpeechAudio(onError,onLevel=()=>{},getStream=()=>navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false}),onRecording=()=>{}){
   const stream=await getStream();
-  let recorder,stopped=false,pieces=[],finish=null,fail=null;
-  const release=()=>stream.getTracks().forEach(track=>track.stop());
+  let recorder,stopped=false,pieces=[],finish=null,fail=null,monitor=null,meterTimer=null;
+  const release=()=>{stream.getTracks().forEach(track=>track.stop());if(meterTimer!==null){clearInterval(meterTimer);meterTimer=null;}if(monitor){monitor.close().catch(()=>{});monitor=null;}};
   try{
+    // The meter is diagnostic only; recording also works if Web Audio monitoring is blocked.
+    try{
+      monitor=new (window.AudioContext||window.webkitAudioContext)();
+      const source=monitor.createMediaStreamSource(stream),analyser=monitor.createAnalyser();
+      analyser.fftSize=1024;source.connect(analyser);monitor.resume().catch(()=>{});
+      const samples=new Float32Array(analyser.fftSize);
+      meterTimer=setInterval(()=>{
+        analyser.getFloatTimeDomainData(samples);let sum=0;for(const value of samples)sum+=value*value;
+        onLevel(Math.min(1,Math.sqrt(sum/samples.length)*8));
+      },150);
+    }catch{if(monitor){monitor.close().catch(()=>{});monitor=null;}}
     recorder=new MediaRecorder(stream);
     recorder.ondataavailable=event=>{if(!stopped&&event.data.size)pieces.push(event.data);};
     recorder.onerror=()=>{
@@ -319,7 +332,7 @@ async function captureSpeechAudio(onError,getStream=()=>navigator.mediaDevices.g
       release();if(stopped)return;
       stopped=true;
       const blob=new Blob(pieces,{type:recorder.mimeType});pieces=[];
-      if(finish)decodeSpeechAudio(blob).then(finish,fail);
+      if(finish){onRecording(blob);decodeSpeechAudio(blob).then(finish,fail);}
       else onError(new Error('capture-ended'));
     };
     recorder.start(250);
@@ -330,6 +343,7 @@ async function captureSpeechAudio(onError,getStream=()=>navigator.mediaDevices.g
       finish=resolve;fail=reject;
       try{recorder.stop();release();}catch(error){release();reject(error);}
     }),
+    label:stream.getAudioTracks()[0]?.label||'',
     abort(){
       stopped=true;pieces=[];recorder.ondataavailable=recorder.onstop=recorder.onerror=null;
       try{if(recorder.state!=='inactive')recorder.stop();}catch{}
@@ -345,22 +359,56 @@ function hasSpeechSignal(audio){
   return Math.sqrt(power/audio.length)>0.001;
 }
 
+function prepareSpeechAudio(audio){
+  if(!hasSpeechSignal(audio))return null;
+  // Remove DC, retain speech with a small margin, and avoid sending long silent tails to Whisper.
+  let mean=0;for(const sample of audio)mean+=sample;mean/=audio.length;
+  const samples=Float32Array.from(audio,value=>value-mean),frames=[];let peakRms=0,peak=0;
+  for(let i=0;i<samples.length;i+=320){
+    let energy=0;const end=Math.min(i+320,samples.length);
+    for(let n=i;n<end;n++){energy+=samples[n]*samples[n];peak=Math.max(peak,Math.abs(samples[n]));}
+    const rms=Math.sqrt(energy/(end-i));frames.push(rms);peakRms=Math.max(peakRms,rms);
+  }
+  if(peakRms<0.003)return null;
+  const threshold=Math.max(.002,peakRms*.06),active=frames.map((rms,index)=>rms>=threshold?index:-1).filter(index=>index>=0);
+  if(active.length<10)return null;
+  const begin=Math.max(0,active[0]*320-2400),end=Math.min(samples.length,(active.at(-1)+1)*320+2400);
+  const trimmed=new Float32Array(end-begin+8000),gain=Math.min(8,.8/Math.max(peak,.0001));
+  for(let i=begin;i<end;i++)trimmed[4000+i-begin]=Math.max(-1,Math.min(1,samples[i]*gain));
+  return trimmed;
+}
+
+function isRepetitiveTranscript(text){
+  const words=String(text).toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
+  // Reject sustained repeated words/phrases, but keep normal repeated legal terms or counting.
+  for(let width=1;width<=6;width++){
+    const minimum=width===1?4:3;
+    for(let start=0;start+width*minimum<=words.length;start++){
+      let end=start+width;
+      while(end<words.length&&words[end]===words[start+(end-start)%width])end++;
+      const repeated=Math.floor((end-start)/width)*width;
+      if(repeated>=width*minimum&&repeated>=words.length*.6)return true;
+    }
+  }
+  return false;
+}
+
 function createLocalVoiceInput({append,onUpdate,engine=createLocalTranscriber(),capture=captureSpeechAudio,schedule=setTimeout,cancel=clearTimeout}){
-  let session=0,phase='idle',status='Нажми микрофон, продиктуй фразу и нажми ещё раз. Первый запуск загрузит модуль распознавания.',recording=null,timer=null,disposed=false;
+  let session=0,phase='idle',status='Нажми микрофон, дождись «Говори…» и продиктуй фразу. Первый запуск загружает около 270 МБ.',recording=null,timer=null,disposed=false,level=0,outcome=null;
   const active=()=>phase!=='idle';
-  const publish=()=>{if(!disposed)onUpdate({supported:true,local:true,active:active(),phase,status,interim:''});};
+  const publish=()=>{if(!disposed)onUpdate({supported:true,local:true,active:active(),phase,status,interim:'',level,outcome});};
   const clear=()=>{if(timer!==null){cancel(timer);timer=null;}};
-  function finish(message,reset=false){
+  function finish(message,reset=false,result='error'){
     session++;clear();recording?.abort();recording=null;
     if(reset)engine.cancel();
-    phase='idle';status=message;publish();
+    phase='idle';status=message;level=0;outcome=result;publish();
   }
   function deadline(ms,message){clear();timer=schedule(()=>finish(message,true),ms);}
   async function start(){
     if(disposed||active())return;
     const id=++session;const valid=()=>!disposed&&session===id;
-    phase='loading';status='Загружаю модуль распознавания… При первом запуске это может занять время. Микрофон пока выключен.';publish();
-    deadline(180000,'Не удалось загрузить распознавание. Проверь интернет и нажми микрофон ещё раз.');
+    phase='loading';outcome=null;level=0;status='Загружаю распознавание… При первом запуске около 270 МБ. Пока не говори: микрофон выключен.';publish();
+    deadline(300000,'Не удалось загрузить распознавание. Проверь интернет и нажми микрофон ещё раз.');
     try{
       const files=new Map();let shown=0;
       await engine.load(p=>{
@@ -371,36 +419,39 @@ function createLocalVoiceInput({append,onUpdate,engine=createLocalTranscriber(),
       if(!valid())return;
       clear();phase='starting';status='Разреши доступ к микрофону, если браузер спросит.';publish();
       deadline(30000,'Микрофон не включился. Разреши доступ к нему и попробуй снова.');
-      const handle=await capture(()=>{if(valid())finish('Запись прервалась. Проверь микрофон и попробуй ещё раз.',true);});
+      const handle=await capture(()=>{if(valid())finish('Запись прервалась. Проверь микрофон и попробуй ещё раз.',true);},value=>{if(valid()&&phase==='listening'){level=value;publish();}});
       if(!valid()){handle.abort();return;}
-      recording=handle;clear();phase='listening';status='Говори… Нажми микрофон ещё раз или «Найти», когда закончишь. До 30 секунд.';publish();
+      recording=handle;clear();phase='listening';status='Говори… Нажми микрофон ещё раз или «Найти», когда закончишь. До 30 секунд.'+(handle.label?' Микрофон: '+handle.label+'.':'');publish();
       timer=schedule(stop,30000);
     }catch(error){
       if(!valid())return;
       finish(phase==='loading'?'Не удалось загрузить модуль распознавания. Проверь интернет и повтори попытку.':
         error.name==='NotAllowedError'?'Доступ к микрофону запрещён. Разреши его в настройках сайта и попробуй снова.':
+        error.name==='OverconstrainedError'?'Выбранный микрофон недоступен. Выбери другой в списке под поиском.':
         error.name==='NotFoundError'?'Микрофон не найден. Подключи его и попробуй снова.':'Не удалось включить микрофон. Проверь, доступен ли он этому браузеру.',true);
     }
   }
   async function stop(){
     if(!active()||disposed)return;
     if(phase!=='listening'){
-      if(phase!=='stopping')finish('Диктовка отменена. Написанный текст сохранён.',true);
+      if(phase!=='stopping')finish('Диктовка отменена. Написанный текст сохранён.',true,'cancelled');
       return;
     }
     const id=session,valid=()=>!disposed&&session===id;
     phase='stopping';status='Завершаю запись…';publish();
     deadline(10000,'Не удалось завершить запись. Попробуй продиктовать ещё раз.');
     try{
-      const audio=await recording.stop();if(!valid())return;
+      const rawAudio=await recording.stop();if(!valid())return;
       recording=null;
-      if(!hasSpeechSignal(audio)){finish('Не слышно речи. Проверь микрофон и продиктуй фразу ещё раз.');return;}
+      const audio=prepareSpeechAudio(rawAudio);
+      if(!audio){finish('Голос слишком тихий или не записался. Проверь выбранный микрофон и его индикатор уровня.');return;}
       clear();phase='transcribing';status='Распознаю речь на устройстве… Микрофон уже выключен.';publish();
       deadline(120000,'Распознавание заняло слишком много времени. Попробуй более короткую фразу.');
       const text=String(await engine.transcribe(audio)||'').trim();if(!valid())return;
       if(!text){finish('Речь не распознана. Попробуй произнести фразу отчётливее.');return;}
+      if(isRepetitiveTranscript(text)){finish('Распознавание зациклилось: результат не добавлен. Проверь уровень микрофона и повтори фразу.');return;}
       const full=append(text);
-      finish(full===false?'Достигнут предел 12 000 символов. Сократи текст, чтобы продолжить.':'Текст добавлен. Проверь его и нажми «Найти».');
+      finish(full===false?'Достигнут предел 12 000 символов. Сократи текст, чтобы продолжить.':'Текст добавлен. Проверь его и нажми «Найти».',false,'success');
     }catch(error){if(valid())finish('Не удалось обработать запись. Нажми микрофон и попробуй ещё раз.',true);}
   }
   function destroy(){disposed=true;finish('',true);engine.destroy();}
@@ -442,7 +493,7 @@ function toast(message){$('#toast').textContent=message;$('#toast').classList.ad
 async function copyText(text){try{await navigator.clipboard.writeText(text);toast('Скопировано');}catch{const area=$('#copy-fallback');area.value=text;$('#copy-dialog').showModal();area.focus();area.select();}}
 function downloadText(text,name){const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 function nav(active){$('#navigation').innerHTML=[['home','book','Главная','#/'],['catalog','source','Вся база','#/catalog'],['saved','bookmark','Избранное','#/saved'],['sources','shield','Источники','#/sources']].map(([key,i,title,url])=>`<a href="${url}" class="nav-link ${key===active?'active':''}" ${key===active?'aria-current="page"':''}>${icon(i)}<span>${title}</span>${key==='saved'&&bookmarks.length?`<em>${bookmarks.length}</em>`:''}</a>`).join('');}
-function searchForm(value=''){return `<form class="search-form" id="search-form" role="search"><div class="search-field">${icon('search')}<input id="search-input" aria-label="Поиск по законодательству" aria-describedby="search-help" maxlength="12000" placeholder="Номер статьи, термин или фраза…" autocomplete="off" value="${esc(value)}"><button type="button" class="search-mic" id="search-voice-toggle" aria-pressed="false" aria-label="Продиктовать поисковый запрос" title="Продиктовать поисковый запрос" aria-describedby="search-voice-status">${icon('mic')}<span class="sr-only" id="search-voice-label">Продиктовать</span></button></div><button class="btn" type="submit">Найти</button></form><div class="search-help" id="search-help">Enter — найти в законодательной базе.</div><div class="search-voice-status" id="search-voice-status" role="status" aria-live="polite"></div><p class="voice-preview" id="search-voice-preview" hidden></p>`;}
+function searchForm(value=''){return `<form class="search-form" id="search-form" role="search"><div class="search-field">${icon('search')}<input id="search-input" aria-label="Поиск по законодательству" aria-describedby="search-help" maxlength="12000" placeholder="Номер статьи, термин или фраза…" autocomplete="off" value="${esc(value)}"><button type="button" class="search-mic" id="search-voice-toggle" aria-pressed="false" aria-label="Продиктовать поисковый запрос" title="Продиктовать поисковый запрос" aria-describedby="search-voice-status">${icon('mic')}<span class="sr-only" id="search-voice-label">Продиктовать</span></button></div><button class="btn" type="submit">Найти</button></form><div class="search-help" id="search-help">Enter — найти в законодательной базе.</div><div class="search-voice-status" id="search-voice-status" role="status" aria-live="polite"></div><p class="voice-preview" id="search-voice-preview" hidden></p><div class="voice-diagnostics"><meter id="search-voice-level" class="voice-level" min="0" max="1" value="0" aria-label="Уровень микрофона" hidden></meter><select id="search-voice-device" class="voice-device" aria-label="Выбрать микрофон" hidden><option value="">Микрофон по умолчанию</option></select></div><details id="search-voice-review" class="voice-review" hidden><summary>Прослушать запись микрофона</summary><audio id="search-voice-audio" controls preload="none" aria-label="Последняя запись микрофона"></audio><p>Запись доступна только на этой странице и не отправляется на сервер.</p></details>`;}
 function bindTypingFeedback(container,field){
  let timer;const update=()=>{container.classList.toggle('has-query',Boolean(field.value.trim()));container.classList.add('is-typing');clearTimeout(timer);timer=setTimeout(()=>container.classList.remove('is-typing'),220);};
  field.addEventListener('input',update);container.classList.toggle('has-query',Boolean(field.value.trim()));
@@ -452,7 +503,7 @@ function bindSearch(){
  const run=()=>{const q=field.value.trim();if(!q)return;state.searchFilter=$('#search-filter')?.value||'all';const target='#/search/'+encodeURIComponent(q);if(location.hash===target){closeVoiceInput();searchPage(q);}else location.hash=target;};
  const submit=()=>{if(voiceInput?.active){pending=true;voiceInput.stop();return;}run();};
  form.addEventListener('submit',e=>{e.preventDefault();submit();});field.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit();}});
- bindTypingFeedback(form,field);bindVoiceInput('search',()=>{if(pending){pending=false;run();}});
+ bindTypingFeedback(form,field);bindVoiceInput('search',outcome=>{if(pending){pending=false;if(!outcome||outcome==='success')run();}});
 }
 function docCard(d,compact=false){return `<a href="${docLink(d)}" class="doc-card ${d.kind==='Кодекс'?'criminal':''} ${compact?'compact-card':''}" aria-label="Открыть ${esc(d.title)}"><div class="card-band"></div><div class="card-body"><div class="card-top"><div class="doc-symbol">${icon(d.kind==='Кодекс'?'scales':'book')}</div><span class="card-kind">${esc(d.kind)}</span></div><h2 class="card-title">${esc(d.short)}</h2><p>${esc(d.description)}</p></div><div class="card-footer"><span>${units(d)}</span><strong>Читать ${icon('book')}</strong></div></a>`;}
 function docRow(d){return `<a class="doc-row" href="${docLink(d)}"><span class="row-icon">${icon(d.kind==='Кодекс'?'scales':'book')}</span><span class="row-content"><strong>${esc(d.short)}</strong><small>${esc(d.kind)}</small></span><span class="row-count">${units(d)}</span><span aria-hidden="true">↗</span></a>`;}
@@ -525,14 +576,37 @@ function searchPage(query){nav('catalog');$('#crumb').textContent='Поиск';s
 function savedPage(){nav('saved');$('#crumb').textContent='Избранное';const saved=LAWS.flatMap(d=>d.blocks.filter(b=>bookmarks.includes(b.id)).map(b=>({...b,documentId:d.id})));$('#main').innerHTML=`<div class="page-head"><div class="eyebrow">ЛИЧНАЯ ПОДБОРКА</div><h1>Избранные нормы</h1><p class="subtext">Сохраняются в этом браузере для быстрого доступа.</p></div>${saved.length?saved.map(b=>resultCard(b)).join(''):'<div class="empty"><h2>Здесь будут нужные нормы</h2><p>Нажми на закладку рядом с нормой в документе.</p></div>'}`;}
 
 let voiceInput=null;
-function closeVoiceInput(){voiceInput?.destroy();voiceInput=null;}
+let voiceRecordingUrl=null,voiceDeviceId='';
+try{voiceDeviceId=localStorage.getItem('zakonka-voice-device')||'';}catch{}
+function clearVoiceRecording(){if(voiceRecordingUrl){URL.revokeObjectURL(voiceRecordingUrl);voiceRecordingUrl=null;}}
+function closeVoiceInput(){voiceInput?.destroy();voiceInput=null;document.querySelectorAll?.('.voice-review audio').forEach(player=>{player.pause();player.removeAttribute('src');player.load();});clearVoiceRecording();}
 function bindVoiceInput(target='question',onIdle=null){
   const search=target==='search',field=$(search?'#search-input':'#question'),button=$(search?'#search-voice-toggle':'#voice-toggle'),label=$(search?'#search-voice-label':'#voice-label'),status=$(search?'#search-voice-status':'#voice-status'),preview=$(search?'#search-voice-preview':'#voice-preview'),submit=$(search?'#search-form button[type="submit"]':'#question-form button[type="submit"]');
   let wasActive=false;
+  const meter=$(search?'#search-voice-level':'#voice-level'),devices=$(search?'#search-voice-device':'#voice-device'),review=$(search?'#search-voice-review':'#voice-review'),player=$(search?'#search-voice-audio':'#voice-audio');
   const local=typeof window.Worker==='function'&&typeof window.MediaRecorder==='function'&&!!(window.OfflineAudioContext||window.webkitOfflineAudioContext)&&!!window.navigator?.mediaDevices?.getUserMedia;
   const makeVoice=local?createLocalVoiceInput:createVoiceInput;
+  async function refreshDevices(){
+    if(!local||!devices)return;
+    try{
+      const inputs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput'&&d.deviceId&&d.deviceId!=='default'&&d.deviceId!=='communications');
+      if(!devices.isConnected)return;
+      const values=[['','Микрофон по умолчанию'],...inputs.map((d,i)=>[d.deviceId,d.label||'Микрофон '+(i+1)])];
+      devices.innerHTML=values.map(([value,label])=>'<option value="'+esc(value)+'">'+esc(label)+'</option>').join('');
+      if(!values.some(([id])=>id===voiceDeviceId))voiceDeviceId='';
+      devices.value=voiceDeviceId;
+    }catch{}
+  }
+  if(devices){devices.hidden=!local;devices.value=voiceDeviceId;devices.addEventListener('change',()=>{
+    voiceDeviceId=devices.value;try{localStorage.setItem('zakonka-voice-device',voiceDeviceId);}catch{}
+  });}
+  refreshDevices();
   voiceInput=makeVoice({
     Recognition:window.SpeechRecognition||window.webkitSpeechRecognition,
+    ...(local?{capture:(onError,onLevel)=>captureSpeechAudio(onError,onLevel,()=>navigator.mediaDevices.getUserMedia({audio:{...(voiceDeviceId?{deviceId:{exact:voiceDeviceId}}:{}),channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false}),blob=>{
+      clearVoiceRecording();voiceRecordingUrl=URL.createObjectURL(blob);
+      if(player){player.src=voiceRecordingUrl;review.hidden=false;}
+    })}:{}),
     append(text){
       const result=appendDictation(field.value,text);
       field.value=result.text;field.dispatchEvent(new Event('input',{bubbles:true}));
@@ -543,15 +617,17 @@ function bindVoiceInput(target='question',onIdle=null){
       const cancel=['loading','starting','transcribing'].includes(s.phase);
       label.textContent=cancel?'Отменить':s.phase==='stopping'?'Завершаю…':s.active?'Остановить':'Продиктовать';
       if(search){const title=cancel?'Отменить диктовку':s.active?'Остановить голосовой поиск':'Продиктовать поисковый запрос';button.setAttribute('aria-label',title);button.title=title;}
-      status.textContent=(search?s.status.replaceAll('«Продиктовать»','значок микрофона'):s.status.replaceAll('или «Найти»','').replace('и нажми «Найти»','перед подготовкой запроса'))+(s.active?'':s.local?' Запись обрабатывается на устройстве.':' Речь может обрабатываться онлайн-сервисом браузера.');preview.textContent=s.interim?'Распознаётся: '+s.interim:'';preview.hidden=!s.interim;
+      const nextStatus=(search?s.status.replaceAll('«Продиктовать»','значок микрофона'):s.status.replaceAll('или «Найти»','').replace('и нажми «Найти»','перед подготовкой запроса'))+(s.active?'':s.local?' Запись обрабатывается на устройстве.':' Речь может обрабатываться онлайн-сервисом браузера.');if(status.textContent!==nextStatus)status.textContent=nextStatus;preview.textContent=s.interim?'Распознаётся: '+s.interim:'';preview.hidden=!s.interim;
       submit.disabled=search?s.active&&s.phase!=='listening':s.active;
-      const ended=wasActive&&!s.active;wasActive=s.active;if(ended)onIdle?.();
+      if(meter){meter.hidden=!s.local||s.phase!=='listening';meter.value=s.level||0;}
+      if(devices)devices.disabled=s.active;
+      const ended=wasActive&&!s.active;wasActive=s.active;if(ended){refreshDevices();onIdle?.(s.outcome);}
     }
   });
   button.addEventListener('click',()=>{
     if(voiceInput.active)voiceInput.stop();
     else if(field.value.length>=12000)toast('Сократи вопрос: достигнут предел 12 000 символов.');
-    else voiceInput.start();
+    else {player?.pause?.();clearVoiceRecording();if(player)player.removeAttribute?.('src');if(review)review.hidden=true;voiceInput.start();}
   });
 }
 window.addEventListener('pagehide',closeVoiceInput);
