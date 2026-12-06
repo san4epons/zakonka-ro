@@ -36,6 +36,32 @@
 @media(prefers-reduced-motion:reduce){.search-field>.icon{transition:none;transform:none!important}}
 
 .voice-diagnostics{display:flex;align-items:center;gap:12px;margin-top:8px}.voice-level{width:90px;height:13px;accent-color:#578d71}.voice-device{max-width:min(100%,360px);padding:5px 8px;border:1px solid #dfe7ed;border-radius:6px;background:#f7f9fa;color:#50697a;font-size:11px}.voice-review{margin-top:9px;color:#627d8e;font-size:11px}.voice-review summary{cursor:pointer;width:fit-content}.voice-review audio{display:block;width:min(100%,360px);height:34px;margin-top:10px}.voice-review p{margin:6px 0}.voice-review[hidden],.voice-level[hidden],.voice-device[hidden]{display:none}
+/* Live article suggestions share the search field's width and preserve typing focus. */
+.search-form,.law-search{position:relative}
+.search-suggestions{position:absolute;top:calc(100% + 7px);left:0;right:0;z-index:40;background:#fff;border:1px solid #d5dfe6;border-radius:12px;box-shadow:0 16px 42px #132a3c24;overflow:hidden;text-align:left}
+.search-suggestions[hidden]{display:none}
+.suggestion-heading{font-size:11px;letter-spacing:.07em;text-transform:uppercase;font-weight:700;color:#697c89;padding:11px 15px 9px;border-bottom:1px solid #edf0f3}
+.search-suggestions [role=listbox]{max-height:min(480px,52vh);overflow-y:auto;overscroll-behavior:contain}
+.search-suggestion{display:block;padding:11px 15px;border-bottom:1px solid #edf0f3;color:var(--ink);text-decoration:none;transition:background .12s}
+.search-suggestion:last-child{border-bottom:0}
+.search-suggestion:hover,.search-suggestion[aria-selected=true]{background:#edf3f7}
+.search-suggestion[aria-selected=true]{box-shadow:inset 3px 0 #b59b62}
+.suggestion-top{display:flex;align-items:baseline;gap:12px}
+.suggestion-top strong{font-size:13px;white-space:nowrap;color:#193e57}
+.suggestion-top small{font-size:11px;color:#6b7986;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.suggestion-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px;line-height:1.45;margin-top:3px}
+.suggestion-match{display:inline-block;color:#806a36;font-size:10px;margin-top:4px}
+.suggestion-hint{padding:8px 15px;font-size:10px;color:#6b7986;background:#f8fafb;border-top:1px solid #edf0f3}
+.suggestion-empty{padding:16px;font-size:13px;color:#6b7986}
+.law-search .search-suggestions{left:10px;right:10px;top:calc(100% - 3px)}
+.law-search .suggestion-top{flex-wrap:wrap;gap:2px 8px}
+.law-search .suggestion-top small{white-space:normal}
+@media(max-width:580px){.search-suggestion{padding:10px 12px}.suggestion-title{font-size:12px}.suggestion-top{gap:9px}.search-suggestions [role=listbox]{max-height:42vh}}
+@media(prefers-reduced-motion:reduce){.search-suggestion{transition:none}}
+@media print{.search-suggestions{display:none!important}}
+
+/* Let article suggestions extend beyond the independently scrolling contents. */
+.toc{overflow:visible;z-index:3}
 </style></head>
 <body>
 <a href="#main" class="skip">К содержанию</a>
@@ -43,7 +69,7 @@
   <a href="#/" class="brand"><svg class="seal" viewBox="0 0 80 90" fill="none" aria-hidden="true"><path d="M40 4 70 15v31c0 18-13 30-30 38C23 76 10 64 10 46V15Z" stroke="currentColor" stroke-width="1.5"/><path d="M40 14 61 22v23c0 13-9 23-21 29-12-6-21-16-21-29V22Z" stroke="currentColor" opacity=".45"/><path d="M40 27v33m-13 1h26M24 37h32M40 25l-4 5h8ZM25 38l-8 13h16Zm30 0-8 13h16Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 51a8 7 0 0 0 16 0M47 51a8 7 0 0 0 16 0" stroke="currentColor"/></svg><span>ПРОКУРАТУРА<small>РОССИЙСКОГО ОКРУГА</small></span></a>
   <div class="sidebar-rule"></div><p class="nav-caption">ПРАВОВАЯ СИСТЕМА</p>
   <nav id="navigation"></nav>
-  <div class="sidebar-bottom"><span class="rp-tag">RUSSIA ONLINE</span><p>Пресненский</p><small>Справочник игрового законодательства</small><div class="sidebar-rule"></div><span class="version">ЗАКОНКА РО <span>v.2.4</span></span></div>
+  <div class="sidebar-bottom"><span class="rp-tag">RUSSIA ONLINE</span><p>Пресненский</p><small>Справочник игрового законодательства</small><div class="sidebar-rule"></div><span class="version">ЗАКОНКА РО <span>v.2.5</span></span></div>
 </aside>
 <div class="shell"><header class="topbar"><a class="mobile-brand" href="#/">ЗАКОНКА РО</a><div class="breadcrumbs">ПРАВОВАЯ СИСТЕМА <span>/</span> <b id="crumb">Законодательная база</b></div><div class="snapshot">Импорт базы <b>07.12.2026</b></div></header><main id="main" tabindex="-1"></main><footer>Законодательство игрового проекта «Россия Онлайн»<span>Источники: forum.russia.online</span></footer></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -95,22 +121,30 @@ function searchIndex(docs){
   }
   const index={entries,vocabulary:[...vocabulary],vocabularySet:vocabulary};searchCache.set(docs,index);return index;
 }
-function searchVariants(word,index){
+// Related wording broadens retrieval only; the original article text is unchanged.
+const relatedSearchWords=[['неподчинение','неповиновение']].map(group=>group.map(searchStem));
+function searchVariants(word,index,partial=false){
   const stem=searchStem(word),variants=[{stem,quality:3}];
+  if(partial&&word.length>=3&&!/\d/.test(word)){
+    for(const candidate of index.vocabulary)if(candidate!==stem&&candidate.startsWith(word))variants.push({stem:candidate,quality:3,prefix:true});
+  }
   // Never guess a short abbreviation, ID, article number or monetary amount.
   if(stem.length<4||stem.length>32||/\d/.test(stem))return variants;
-  if(index.vocabularySet.has(stem))return variants;
   const limit=stem.length>=7?2:1,similar=[];
-  for(const candidate of index.vocabulary){
+  for(const candidate of index.vocabularySet.has(stem)?[]:index.vocabulary){
     if(candidate.startsWith(stem)&&candidate.length<=stem.length+4){similar.push({stem:candidate,quality:2,distance:1});continue;}
     if(candidate.length<4||Math.abs(candidate.length-stem.length)>limit||/\d/.test(candidate))continue;
     const distance=searchDistance(stem,candidate,limit);
     if(distance<=limit)similar.push({stem:candidate,quality:distance===1?2:1,distance});
   }
   similar.sort((a,b)=>a.distance-b.distance||a.stem.localeCompare(b.stem,'ru'));
-  return variants.concat(similar.slice(0,8));
+  variants.push(...similar.slice(0,8));
+  for(const group of relatedSearchWords)if(variants.some(v=>group.includes(v.stem)))for(const related of group){
+    if(!variants.some(v=>v.stem===related))variants.push({stem:related,quality:1,related:true});
+  }
+  return variants;
 }
-function searchArticles(docs,query,filter='all'){
+function searchArticles(docs,query,filter='all',{partial=false}={}){
   const q=normalize(query).replace(/(\d)\.\s+(?=\d)/g,'$1.').replace(/(^|[^а-яa-z])(ук|упк|коап|тк)(?=\d)/gu,'$1$2 ').replace(/(\d)(?=(?:ук|упк|коап|тк)(?:$|[^а-яa-z]))/gu,'$1 ');if(!q)return [];
   const raw=searchWords(q),scopes=[...new Set(raw.filter(w=>codeScopes[w]).map(w=>codeScopes[w]))];
   const explicit=q.match(/(?:^|\s)(?:статья|статью|статьи|ст\.?|пункт|пункта|п\.?)[ ]*(\d+(?:\.\d+)*)/u)?.[1];
@@ -118,10 +152,10 @@ function searchArticles(docs,query,filter='all'){
   const number=explicit||(numberWords.length===1&&/^\d+(?:\.\d+)*$/.test(numberWords[0])?numberWords[0]:null);
   const words=[...new Set(raw.filter(w=>!searchStopWords.has(w)&&!codeScopes[w]&&w!==number&&!/^(?:статья|статью|статьи|ст|пункт|пункта|п)$/.test(w)))];
   if(words.length>40||(!words.length&&!number&&!scopes.length))return [];
-  const index=searchIndex(docs),terms=words.map(word=>({word,variants:searchVariants(word,index)})),results=[];
+  const index=searchIndex(docs),terms=words.map((word,i)=>({word,variants:searchVariants(word,index,partial&&i===words.length-1)})),results=[];
   for(const e of index.entries){
-    if(filter!=='all'&&e.document.id!==filter||scopes.length&&!scopes.includes(e.document.id)||number&&e.block.number!==number)continue;
-    let score=number?100:0,fuzzy=false,forms=false,valid=true;const matches=[];
+    if(filter!=='all'&&e.document.id!==filter||scopes.length&&!scopes.includes(e.document.id)||number&&!(partial?e.block.number?.startsWith(number):e.block.number===number))continue;
+    let score=number?(e.block.number===number?150:100):0,fuzzy=false,forms=false,prefix=Boolean(number&&e.block.number!==number),valid=true;const matches=[];
     for(const term of terms){
       let found=null;
       for(const variant of term.variants){
@@ -129,15 +163,26 @@ function searchArticles(docs,query,filter='all'){
         if(actual||inDocument){const weight=variant.quality*10+(actual?8:1)+(actual&&e.title.includes(actual)?10:0);if(!found||weight>found.weight)found={weight,actual,variant};}
       }
       if(!found){valid=false;break;}
-      score+=found.weight;fuzzy||=found.variant.quality<3;forms||=!e.words.has(term.word)&&!e.docWords.has(term.word);
+      score+=found.weight;fuzzy||=found.variant.quality<3;prefix||=Boolean(found.variant.prefix);forms||=!e.words.has(term.word)&&!e.docWords.has(term.word);
       if(found.actual)matches.push(found.actual);
     }
     if(!valid)continue;
     if(e.title.includes(q))score+=50;else if(e.body.includes(q))score+=25;
     if(e.block.kind==='preamble'||e.block.kind==='division')score-=5;
-    results.push({...e.block,documentId:e.document.id,documentTitle:e.document.short,score,matchKind:fuzzy?'fuzzy':forms?'forms':'exact',matchedWords:[...new Set(matches)]});
+    results.push({...e.block,documentId:e.document.id,documentTitle:e.document.short,score,matchKind:fuzzy?'fuzzy':prefix?'prefix':forms?'forms':'exact',matchedWords:[...new Set(matches)]});
   }
-  return results.sort((a,b)=>(a.matchKind==='fuzzy')-(b.matchKind==='fuzzy')||b.score-a.score);
+  return results.sort((a,b)=>(a.matchKind==='fuzzy')-(b.matchKind==='fuzzy')||b.score-a.score||(number&&partial?(!number.includes('.')?Number(String(a.number).includes('.'))-Number(String(b.number).includes('.')):0)||String(a.number).localeCompare(String(b.number),'ru',{numeric:true}):0));
+}
+function suggestArticles(docs,query,filter='all',limit=8){
+  const results=searchArticles(docs,query,filter,{partial:true});
+  // Show different numbers before repeating the same article number in many laws.
+  // Thus 12, 12.1, 120, 121… remain visible even with dozens of articles numbered 12.
+  if(results.some(b=>b.matchKind==='prefix'&&/^\d/.test(String(b.number)))&&/\d/.test(query)){
+    const seen=new Set(),first=[],rest=[];
+    for(const b of results){if(seen.has(b.number))rest.push(b);else{seen.add(b.number);first.push(b);}}
+    return first.concat(rest).slice(0,limit);
+  }
+  return results.slice(0,limit);
 }
 
 // Preserve the publication's order and its own hierarchy (some laws put sections inside chapters).
@@ -493,7 +538,7 @@ function toast(message){$('#toast').textContent=message;$('#toast').classList.ad
 async function copyText(text){try{await navigator.clipboard.writeText(text);toast('Скопировано');}catch{const area=$('#copy-fallback');area.value=text;$('#copy-dialog').showModal();area.focus();area.select();}}
 function downloadText(text,name){const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 function nav(active){$('#navigation').innerHTML=[['home','book','Главная','#/'],['catalog','source','Вся база','#/catalog'],['saved','bookmark','Избранное','#/saved'],['sources','shield','Источники','#/sources']].map(([key,i,title,url])=>`<a href="${url}" class="nav-link ${key===active?'active':''}" ${key===active?'aria-current="page"':''}>${icon(i)}<span>${title}</span>${key==='saved'&&bookmarks.length?`<em>${bookmarks.length}</em>`:''}</a>`).join('');}
-function searchForm(value=''){return `<form class="search-form" id="search-form" role="search"><div class="search-field">${icon('search')}<input id="search-input" aria-label="Поиск по законодательству" aria-describedby="search-help" maxlength="12000" placeholder="Номер статьи, термин или фраза…" autocomplete="off" value="${esc(value)}"><button type="button" class="search-mic" id="search-voice-toggle" aria-pressed="false" aria-label="Продиктовать поисковый запрос" title="Продиктовать поисковый запрос" aria-describedby="search-voice-status">${icon('mic')}<span class="sr-only" id="search-voice-label">Продиктовать</span></button></div><button class="btn" type="submit">Найти</button></form><div class="search-help" id="search-help">Enter — найти в законодательной базе.</div><div class="search-voice-status" id="search-voice-status" role="status" aria-live="polite"></div><p class="voice-preview" id="search-voice-preview" hidden></p><div class="voice-diagnostics"><meter id="search-voice-level" class="voice-level" min="0" max="1" value="0" aria-label="Уровень микрофона" hidden></meter><select id="search-voice-device" class="voice-device" aria-label="Выбрать микрофон" hidden><option value="">Микрофон по умолчанию</option></select></div><details id="search-voice-review" class="voice-review" hidden><summary>Прослушать запись микрофона</summary><audio id="search-voice-audio" controls preload="none" aria-label="Последняя запись микрофона"></audio><p>Запись доступна только на этой странице и не отправляется на сервер.</p></details>`;}
+function searchForm(value=''){return `<form class="search-form" id="search-form" role="search"><div class="search-field">${icon('search')}<input id="search-input" aria-label="Поиск по законодательству" aria-describedby="search-help" maxlength="12000" placeholder="Номер статьи, термин или фраза…" autocomplete="off" value="${esc(value)}"><button type="button" class="search-mic" id="search-voice-toggle" aria-pressed="false" aria-label="Продиктовать поисковый запрос" title="Продиктовать поисковый запрос" aria-describedby="search-voice-status">${icon('mic')}<span class="sr-only" id="search-voice-label">Продиктовать</span></button></div><button class="btn" type="submit">Найти</button>${suggestionList('search')}</form><div class="search-help" id="search-help">Enter — найти в законодательной базе.</div><div class="search-voice-status" id="search-voice-status" role="status" aria-live="polite"></div><p class="voice-preview" id="search-voice-preview" hidden></p><div class="voice-diagnostics"><meter id="search-voice-level" class="voice-level" min="0" max="1" value="0" aria-label="Уровень микрофона" hidden></meter><select id="search-voice-device" class="voice-device" aria-label="Выбрать микрофон" hidden><option value="">Микрофон по умолчанию</option></select></div><details id="search-voice-review" class="voice-review" hidden><summary>Прослушать запись микрофона</summary><audio id="search-voice-audio" controls preload="none" aria-label="Последняя запись микрофона"></audio><p>Запись доступна только на этой странице и не отправляется на сервер.</p></details>`;}
 function bindTypingFeedback(container,field){
  let timer;const update=()=>{container.classList.toggle('has-query',Boolean(field.value.trim()));container.classList.add('is-typing');clearTimeout(timer);timer=setTimeout(()=>container.classList.remove('is-typing'),220);};
  field.addEventListener('input',update);container.classList.toggle('has-query',Boolean(field.value.trim()));
@@ -501,8 +546,9 @@ function bindTypingFeedback(container,field){
 function bindSearch(){
  const form=$('#search-form');if(!form)return;const field=$('#search-input');let pending=false;
  const run=()=>{const q=field.value.trim();if(!q)return;state.searchFilter=$('#search-filter')?.value||'all';const target='#/search/'+encodeURIComponent(q);if(location.hash===target){closeVoiceInput();searchPage(q);}else location.hash=target;};
+ bindSearchSuggestions(form,field,'search',()=>$('#search-filter')?.value||'all');
  const submit=()=>{if(voiceInput?.active){pending=true;voiceInput.stop();return;}run();};
- form.addEventListener('submit',e=>{e.preventDefault();submit();});field.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();submit();}});
+ form.addEventListener('submit',e=>{e.preventDefault();submit();});field.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&!e.defaultPrevented){e.preventDefault();submit();}});
  bindTypingFeedback(form,field);bindVoiceInput('search',outcome=>{if(pending){pending=false;if(!outcome||outcome==='success')run();}});
 }
 function docCard(d,compact=false){return `<a href="${docLink(d)}" class="doc-card ${d.kind==='Кодекс'?'criminal':''} ${compact?'compact-card':''}" aria-label="Открыть ${esc(d.title)}"><div class="card-band"></div><div class="card-body"><div class="card-top"><div class="doc-symbol">${icon(d.kind==='Кодекс'?'scales':'book')}</div><span class="card-kind">${esc(d.kind)}</span></div><h2 class="card-title">${esc(d.short)}</h2><p>${esc(d.description)}</p></div><div class="card-footer"><span>${units(d)}</span><strong>Читать ${icon('book')}</strong></div></a>`;}
@@ -543,13 +589,13 @@ function reader(id,selected){
  const d=docById(id);if(!d){home();return;}nav('catalog');$('#crumb').textContent=d.short;
  const blockHtml=b=>{if(b.kind==='division')return `<section class="division" data-law-block="${b.id}" id="${b.id}"><h2>${esc(b.title)}</h2>${b.body?`<div class="article-text">${esc(b.body)}</div>`:''}</section>`;if(b.kind==='preamble')return `<div class="preamble article-text" data-law-block="${b.id}" id="${b.id}">${esc(b.body)}</div>`;return `<article class="article" data-law-block="${b.id}" id="${b.id}"><div class="article-head"><h3>${b.kind==='point'?'Пункт ':''}${esc(b.title)}</h3><div class="article-actions">${bookmarkButton(b)}<button class="icon-button" data-copy="${b.id}" aria-label="Скопировать ${esc(b.title)}" title="Скопировать норму">${icon('copy')}</button></div></div>${b.id.includes('-copy-')?'<p class="duplicate-note">Номер повторяется в исходной публикации.</p>':''}<div class="article-text">${esc(b.body)}</div></article>`;};
  $('#main').innerHTML=`<a href="#/catalog" class="text-button back-link">← Вся база</a><div class="page-head"><div class="eyebrow">${esc(d.kind)} · РОССИЙСКИЙ ОКРУГ</div><h1>${esc(d.title)}</h1></div><div class="toolbar"><span class="tag">${units(d)}</span><span class="tag light">Сохранено ${date(d.captured)}</span><span class="spacer"></span><button class="btn secondary" id="font-size" aria-pressed="${state.large}"><span class="read-size">Аа</span> Размер текста</button><button class="btn secondary" id="download-law">${icon('download')} Текст</button><button class="btn secondary" id="print-law">${icon('print')} Печать</button></div>
- <div class="reader"><aside class="toc" aria-label="Навигация по документу"><form class="law-search" id="law-search-form" role="search"><label for="law-search-input">Поиск в этом документе</label><div class="law-search-field">${icon('search')}<input id="law-search-input" type="search" placeholder="Статья или фраза…" autocomplete="off" maxlength="500" aria-controls="toc-list law-content" aria-describedby="law-search-count"></div><p id="law-search-count" role="status" aria-live="polite">По номеру, названию или тексту</p></form><details class="toc-shell" id="toc-shell" open><summary class="toc-title">ОГЛАВЛЕНИЕ ${icon('chevron')}</summary><nav class="toc-list" id="toc-list" aria-label="Оглавление"></nav></details></aside><div class="reader-paper" id="law-content"><div class="print-title">${esc(d.source)} · Сохранено ${date(d.captured)}</div><div class="paper-meta"><span>ПОЛНЫЙ СОХРАНЁННЫЙ ТЕКСТ</span><a class="text-button" href="${d.sourcePost}" target="_blank" rel="noopener noreferrer">На форуме ${icon('external')}</a></div><p id="law-search-summary" class="law-search-summary" hidden></p>${d.posts.map((post,i)=>`<section class="law-post" data-post-id="${post.id}">${i?`<div class="supplement-heading"><h2>Приложение · сообщение ${i+1}</h2><a href="${post.source}" target="_blank" rel="noopener noreferrer">Источник ↗</a></div>`:''}${d.blocks.filter(b=>b.postId===post.id).map(blockHtml).join('')}${mediaSection(post)}</section>`).join('')}</div></div><p class="note-line">${icon('info')}Тексты и исходная нумерация сохранены, включая повторы номеров. Изменено оформление.</p>`;
+ <div class="reader"><aside class="toc" aria-label="Навигация по документу"><form class="law-search" id="law-search-form" role="search"><label for="law-search-input">Поиск в этом документе</label><div class="law-search-field">${icon('search')}<input id="law-search-input" type="search" placeholder="Статья или фраза…" autocomplete="off" maxlength="500" aria-controls="toc-list law-content" aria-describedby="law-search-count"></div>${suggestionList('law-search')}<p id="law-search-count" role="status" aria-live="polite">По номеру, названию или тексту</p></form><details class="toc-shell" id="toc-shell" open><summary class="toc-title">ОГЛАВЛЕНИЕ ${icon('chevron')}</summary><nav class="toc-list" id="toc-list" aria-label="Оглавление"></nav></details></aside><div class="reader-paper" id="law-content"><div class="print-title">${esc(d.source)} · Сохранено ${date(d.captured)}</div><div class="paper-meta"><span>ПОЛНЫЙ СОХРАНЁННЫЙ ТЕКСТ</span><a class="text-button" href="${d.sourcePost}" target="_blank" rel="noopener noreferrer">На форуме ${icon('external')}</a></div><p id="law-search-summary" class="law-search-summary" hidden></p>${d.posts.map((post,i)=>`<section class="law-post" data-post-id="${post.id}">${i?`<div class="supplement-heading"><h2>Приложение · сообщение ${i+1}</h2><a href="${post.source}" target="_blank" rel="noopener noreferrer">Источник ↗</a></div>`:''}${d.blocks.filter(b=>b.postId===post.id).map(blockHtml).join('')}${mediaSection(post)}</section>`).join('')}</div></div><p class="note-line">${icon('info')}Тексты и исходная нумерация сохранены, включая повторы номеров. Изменено оформление.</p>`;
  const tree=outlineTree(d.blocks),openGroups=new Set(),first=selected||d.blocks.find(b=>b.kind==='article'||b.kind==='point')?.id;
  const openInitial=nodes=>{let contains=false;for(const node of nodes){const childContains=openInitial(node.children),here=node.block.id===first||childContains;if(node.children.length&&(childContains||node.children.some(c=>c.children.length)))openGroups.add(node.block.id);contains||=here;}return contains;};openInitial(tree);
  const field=$('#law-search-input'),list=$('#toc-list'),paper=$('#law-content'),summary=$('#law-search-summary');
  const session={id,selected,query:'',matches:[],applyFilter(query){
    if(!session.query)list.querySelectorAll('[data-group]').forEach(el=>el.open?openGroups.add(el.dataset.group):openGroups.delete(el.dataset.group));
-   const q=query.trim();field.value=query;session.query=q;session.matches=q?searchArticles(LAWS,q,d.id):[];
+   const q=query.trim();field.value=query;session.query=q;session.matches=q?searchArticles(LAWS,q,d.id,{partial:true}):[];
    const ids=new Set(session.matches.map(b=>b.id));
    list.innerHTML=q?(session.matches.length?session.matches.map(b=>tocLink(d,b,session.selected)).join(''):'<p class="toc-empty">Не найдено</p>'):renderTocTree(d,tree,session.selected,openGroups);
    list.scrollTop=0;$('#toc-shell').open=true;$('#law-search-count').textContent=q?'Найдено: '+session.matches.length:'По номеру, названию или тексту';
@@ -560,6 +606,7 @@ function reader(id,selected){
    paper.classList.toggle('filtered',Boolean(q));paper.querySelector('.paper-meta span').textContent=q?'НАЙДЕННЫЕ ФРАГМЕНТЫ':'ПОЛНЫЙ СОХРАНЁННЫЙ ТЕКСТ';
  }};readerSession=session;session.applyFilter('');
  bindTypingFeedback($('#law-search-form'),field);
+ bindSearchSuggestions($('#law-search-form'),field,'law-search',()=>d.id);
  field.addEventListener('input',e=>{if(e.isComposing)return;session.applyFilter(field.value);const box=$('.reader').getBoundingClientRect();if(box.top<24)window.scrollBy(0,box.top-24);});
  $('#law-search-form').addEventListener('submit',e=>{e.preventDefault();session.applyFilter(field.value);if(session.matches.length){const target=docLink(d,session.matches[0]);if(location.hash===target)navigateReader(session.matches[0].id);else location.hash=target;}});
  list.addEventListener('click',e=>{const a=e.target.closest('[data-toc-block]');if(a&&a.getAttribute('href')===location.hash){e.preventDefault();navigateReader(a.dataset.tocBlock);}});
@@ -574,6 +621,58 @@ function resultCard(b,query=''){const d=docById(b.documentId),highlightQuery=b.m
 function renderResults(query){const matches=searchArticles(LAWS,query,state.searchFilter);$('#result-count').textContent='Найдено: '+matches.length;$('#results').innerHTML=matches.length?matches.slice(0,state.resultLimit).map(b=>resultCard(b,query)).join('')+(matches.length>state.resultLimit?'<button class="btn secondary" id="more-results">Показать ещё</button>':''):`<div class="empty">${icon('search')}<h2>Ничего не найдено</h2><p>В выбранном источнике совпадений нет.</p></div>`;$('#more-results')?.addEventListener('click',()=>{state.resultLimit+=40;renderResults(query);});}
 function searchPage(query){nav('catalog');$('#crumb').textContent='Поиск';state.resultLimit=40;$('#main').innerHTML=`<div class="page-head"><div class="eyebrow">ПО ВСЕЙ БАЗЕ · ${LAWS.length} ДОКУМЕНТОВ</div><h1>Поиск по законодательству</h1></div>${searchForm(query)}<div class="search-controls"><label class="select-label">Источник<select id="search-filter"><option value="all">Все документы</option>${LAWS.map(d=>`<option value="${d.id}" ${state.searchFilter===d.id?'selected':''}>${esc(d.short)}</option>`).join('')}</select></label><span id="result-count" class="results-count"></span></div><div id="results" aria-live="polite"></div>`;bindSearch();renderResults(query);$('#search-filter').addEventListener('change',e=>{state.searchFilter=e.target.value;state.resultLimit=40;renderResults(query);});}
 function savedPage(){nav('saved');$('#crumb').textContent='Избранное';const saved=LAWS.flatMap(d=>d.blocks.filter(b=>bookmarks.includes(b.id)).map(b=>({...b,documentId:d.id})));$('#main').innerHTML=`<div class="page-head"><div class="eyebrow">ЛИЧНАЯ ПОДБОРКА</div><h1>Избранные нормы</h1><p class="subtext">Сохраняются в этом браузере для быстрого доступа.</p></div>${saved.length?saved.map(b=>resultCard(b)).join(''):'<div class="empty"><h2>Здесь будут нужные нормы</h2><p>Нажми на закладку рядом с нормой в документе.</p></div>'}`;}
+
+let suggestionSession=null;
+function suggestionList(prefix){return `<div class="search-suggestions" id="${prefix}-suggestions" hidden><div class="suggestion-heading">Подходящие статьи</div><div id="${prefix}-options" role="listbox" aria-label="Подсказки по статьям"></div><div class="suggestion-hint">↑ ↓ — выбрать · Enter — открыть</div></div><span class="sr-only" id="${prefix}-suggestion-status" role="status" aria-live="polite"></span>`;}
+function closeSearchSuggestions(){suggestionSession?.destroy();suggestionSession=null;}
+function bindSearchSuggestions(form,field,prefix,filter=()=> 'all'){
+ closeSearchSuggestions();
+ const panel=$(`#${prefix}-suggestions`),list=$(`#${prefix}-options`),status=$(`#${prefix}-suggestion-status`);
+ let timer=null,items=[],active=-1,composing=false,disposed=false;
+ const listeners=[];
+ const on=(target,type,fn)=>{target.addEventListener(type,fn);listeners.push(()=>target.removeEventListener(type,fn));};
+ field.setAttribute('role','combobox');field.setAttribute('aria-autocomplete','list');field.setAttribute('aria-haspopup','listbox');field.setAttribute('aria-controls',`${prefix}-options`);field.setAttribute('aria-expanded','false');
+ const dismiss=()=>{clearTimeout(timer);panel.hidden=true;active=-1;field.setAttribute('aria-expanded','false');field.removeAttribute('aria-activedescendant');status.textContent='';};
+ const select=index=>{
+   active=index;
+   list.querySelectorAll('[data-suggestion]').forEach((el,i)=>el.setAttribute('aria-selected',String(i===active)));
+   if(active<0)field.removeAttribute('aria-activedescendant');
+   else{field.setAttribute('aria-activedescendant',`${prefix}-option-${active}`);list.querySelector(`[data-suggestion="${active}"]`)?.scrollIntoView({block:'nearest'});}
+ };
+ const refresh=()=>{
+   clearTimeout(timer);if(disposed||composing)return;
+   const q=field.value.trim();if(!q||(!/\d/.test(q)&&q.length<3)){items=[];dismiss();return;}
+   items=suggestArticles(LAWS,q,filter());active=-1;field.removeAttribute('aria-activedescendant');
+   list.innerHTML=items.map((b,i)=>{
+     const title=b.title.replace(/^(?:Статья|Ст\.|Пункт)\s*\d+(?:\.\d+)*\.?\s*/iu,'').trim()||b.body.replace(/\s+/g,' ').slice(0,160);
+     const number=b.number?`${b.kind==='point'?'Пункт':'Статья'} ${b.number}`:b.kind==='division'?'Раздел':'Текст';
+     return `<a class="search-suggestion" id="${prefix}-option-${i}" role="option" aria-selected="false" tabindex="-1" data-suggestion="${i}" href="${docLink(docById(b.documentId),b)}"><span class="suggestion-top"><strong>${esc(number)}</strong><small>${esc(b.documentTitle)}</small></span><span class="suggestion-title">${esc(title)}</span>${b.matchKind==='fuzzy'?'<span class="suggestion-match">Близкое совпадение</span>':''}</a>`;
+   }).join('')||'<div class="suggestion-empty">Пока нет совпадений. Попробуй другое слово или номер.</div>';
+   panel.hidden=false;field.setAttribute('aria-expanded','true');status.textContent=items.length?`Подсказок: ${items.length}. Для выбора используй стрелки.`:'Нет подсказок';
+ };
+ const choose=index=>{const b=items[index];if(!b)return;dismiss();closeVoiceInput();const target=docLink(docById(b.documentId),b);if(location.hash===target)navigateReader(b.id);else location.hash=target;};
+ on(field,'input',e=>{dismiss();if(e.isComposing||composing)return;timer=setTimeout(refresh,90);});
+ on(field,'compositionstart',()=>{composing=true;dismiss();});
+ on(field,'compositionend',()=>{composing=false;refresh();});
+ on(field,'focus',refresh);
+ on(field,'keydown',e=>{
+   if(e.isComposing||composing)return;
+   if(e.key==='Escape'){dismiss();e.preventDefault();return;}
+   if(e.key==='Tab'){dismiss();return;}
+   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+     if(panel.hidden)refresh();if(!items.length)return;e.preventDefault();
+     select(e.key==='ArrowDown'?(active+1)%items.length:(active<0?items.length-1:(active+items.length-1)%items.length));
+   }else if(e.key==='Enter'&&!e.shiftKey&&!panel.hidden&&active>=0){e.preventDefault();choose(active);}
+ });
+ // Keep focus on the combobox so pointer selection cannot be lost to blur.
+ on(list,'pointerdown',e=>{if(e.target.closest('[data-suggestion]'))e.preventDefault();});
+ on(list,'click',e=>{const option=e.target.closest('[data-suggestion]');if(!option)return;e.preventDefault();choose(Number(option.dataset.suggestion));});
+ on(document,'pointerdown',e=>{if(!form.contains(e.target))dismiss();});
+ on(form,'focusout',e=>{if(!form.contains(e.relatedTarget))dismiss();});
+ on(form,'submit',dismiss);
+ const source=$('#search-filter');if(source&&prefix==='search')on(source,'change',dismiss);
+ suggestionSession={destroy(){disposed=true;dismiss();listeners.forEach(remove=>remove());}};
+}
 
 let voiceInput=null;
 let voiceRecordingUrl=null,voiceDeviceId='';
@@ -635,7 +734,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)voiceInput?
 
 function sources(){nav('sources');$('#crumb').textContent='Источники';$('#main').innerHTML=`<div class="page-head"><div class="eyebrow">ПРОИСХОЖДЕНИЕ ДОКУМЕНТОВ</div><h1>Источники базы</h1><p class="subtext">${LAWS.length} сохранённых документов форума Russia Online. Импортировано 07.12.2026.</p></div><div class="source-note"><h2>Как сохранены тексты</h2><p>В базу перенесены тексты публикаций из предоставленных HTML-файлов, включая приложения. Формулировки и исходная нумерация сохранены. Убраны элементы форума и невидимые символы, выровнены переносы строк.</p><p>«Сохранено» — дата файла, а не дата последнего изменения закона. Повторяющиеся номера в оригинале оставлены; для точной ссылки используй название нормы и цитату.</p><p>В приложении к закону о территориях есть 23 внешние схемы и ссылка на дополнительный документ. Их содержимое не входит в текстовую базу; схемы загружаются через интернет.</p></div><div class="sources-list">${LAWS.map(d=>`<article class="source-card"><div class="section-bar"><h2>${esc(d.short)}</h2><span>Сохранено ${date(d.captured)}</span></div><p>${units(d)} · сообщений: ${d.posts.length}${d.imageCount?' · схем: '+d.imageCount:''}</p><div class="source-links"><a href="${docLink(d)}" class="text-button">Читать в базе</a><a href="${esc(d.source)}" target="_blank" rel="noopener noreferrer" class="text-button">Тема на форуме ↗</a>${d.posts.map((p,i)=>`<a href="${esc(p.source)}" target="_blank" rel="noopener noreferrer" class="text-button">Сообщение ${i+1} ↗</a>`).join('')}</div><details class="hash-details"><summary>Контрольная сумма текста</summary><code>${esc(d.sha256)}</code></details></article>`).join('')}</div>`;}
 
-function route(){const parts=location.hash.replace(/^#\/?/,'').split('/');if(parts[0]==='doc'&&readerSession?.id===parts[1]&&navigateReader(parts[2]))return;closeVoiceInput();readerSession=null;window.scrollTo(0,0);document.body.classList.toggle('large-text',state.large);switch(parts[0]){case 'doc':reader(parts[1],parts[2]);break;case 'catalog':catalog();break;case 'saved':savedPage();break;case 'sources':sources();break;case 'search':try{searchPage(decodeURIComponent(parts.slice(1).join('/')));}catch{searchPage('');}break;default:home();}}
+function route(){const parts=location.hash.replace(/^#\/?/,'').split('/');if(parts[0]==='doc'&&readerSession?.id===parts[1]&&navigateReader(parts[2]))return;closeSearchSuggestions();closeVoiceInput();readerSession=null;window.scrollTo(0,0);document.body.classList.toggle('large-text',state.large);switch(parts[0]){case 'doc':reader(parts[1],parts[2]);break;case 'catalog':catalog();break;case 'saved':savedPage();break;case 'sources':sources();break;case 'search':try{searchPage(decodeURIComponent(parts.slice(1).join('/')));}catch{searchPage('');}break;default:home();}}
 window.addEventListener('hashchange',route);$('#close-dialog').addEventListener('click',()=>$('#copy-dialog').close());document.addEventListener('keydown',e=>{if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&$('#search-input')){e.preventDefault();$('#search-input').focus();}});route();
 </script>
 </body></html>
