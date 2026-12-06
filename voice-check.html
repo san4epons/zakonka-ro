@@ -1,0 +1,193 @@
+<!doctype html><meta charset="utf-8"><title>Проверка распознавания Законки</title><style>body{font:18px system-ui;margin:40px}button{padding:14px}pre{white-space:pre-wrap}</style><h1>Проверка русской речи</h1><p>Тестовая синтетическая запись egnch/tiny-voca-ru-dataset, CC BY 4.0. Микрофон не включается.</p><button id="run">Проверить русскую фразу</button><pre id="status">Готово к проверке</pre><pre id="result"></pre><script>// Runs entirely in a worker. Only the runtime and model files are downloaded.
+async function localSpeechWorker(){
+  let transcriber=null;
+  self.onmessage=async({data})=>{
+    try{
+      if(data.type==='load'){
+        const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
+        env.allowLocalModels=false;
+        env.backends.onnx.wasm.numThreads=1;
+        env.backends.onnx.wasm.proxy=false;
+        transcriber=await pipeline('automatic-speech-recognition','onnx-community/whisper-tiny',{
+          revision:'ff4177021cc41f7db950912b73ea4fdf7d01d8e7',device:'wasm',dtype:'q8',
+          progress_callback:p=>{if(p.status==='progress')self.postMessage({type:'progress',file:p.file,loaded:p.loaded,total:p.total});}
+        });
+        self.postMessage({type:'ready'});
+      }else if(data.type==='transcribe'){
+        const result=await transcriber(data.audio,{language:'russian',task:'transcribe',chunk_length_s:30,stride_length_s:5});
+        self.postMessage({type:'result',text:result.text});
+      }
+    }catch(error){self.postMessage({type:'error',message:String(error.message||error)});}
+  };
+}
+
+function createLocalTranscriber(){
+  let worker=null,url=null,pending=null,ready=false;
+  function reset(){
+    worker?.terminate();worker=null;ready=false;
+    if(url){URL.revokeObjectURL(url);url=null;}
+    const task=pending;pending=null;task?.reject(new Error('cancelled'));
+  }
+  function request(type,audio,onProgress){
+    if(pending)return Promise.reject(new Error('busy'));
+    return new Promise((resolve,reject)=>{
+      try{
+        if(!worker){
+          url=URL.createObjectURL(new Blob(['('+localSpeechWorker.toString()+')()'],{type:'text/javascript'}));
+          worker=new Worker(url,{type:'module'});
+          worker.onmessage=({data})=>{
+            if(data.type==='progress'){pending?.onProgress?.(data);return;}
+            if(data.type==='ready')ready=true;
+            const task=pending;pending=null;
+            if(data.type==='error'){
+              reset();task?.reject(new Error(data.message));
+            }else task?.resolve(data.text);
+          };
+          worker.onerror=event=>{
+            const task=pending;pending=null;reset();task?.reject(new Error(event.message||'worker-failed'));
+          };
+        }
+        pending={resolve,reject,onProgress};
+        worker.postMessage({type,audio},audio?[audio.buffer]:[]);
+      }catch(error){pending=null;reset();reject(error);}
+    });
+  }
+  return {
+    load:onProgress=>ready?Promise.resolve():request('load',null,onProgress),
+    transcribe:audio=>request('transcribe',audio),
+    cancel:reset,
+    destroy:reset
+  };
+}
+
+async function decodeSpeechAudio(blob){
+  const AudioDecoder=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+  const context=new AudioDecoder(1,1,16000);
+  const decoded=await context.decodeAudioData(await blob.arrayBuffer());
+  const length=Math.min(decoded.length,16000*31),mono=new Float32Array(length);
+  for(let c=0;c<decoded.numberOfChannels;c++){
+    const channel=decoded.getChannelData(c);
+    for(let i=0;i<length;i++)mono[i]+=channel[i]/decoded.numberOfChannels;
+  }
+  return mono;
+}
+
+async function captureSpeechAudio(onError){
+  const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true},video:false});
+  let recorder,stopped=false,pieces=[],finish=null,fail=null;
+  const release=()=>stream.getTracks().forEach(track=>track.stop());
+  try{
+    recorder=new MediaRecorder(stream);
+    recorder.ondataavailable=event=>{if(!stopped&&event.data.size)pieces.push(event.data);};
+    recorder.onerror=()=>{
+      release();stopped=true;pieces=[];
+      const error=new Error('capture-failed');fail?.(error);onError(error);
+    };
+    recorder.onstop=()=>{
+      release();if(stopped)return;
+      stopped=true;
+      const blob=new Blob(pieces,{type:recorder.mimeType});pieces=[];
+      if(finish)decodeSpeechAudio(blob).then(finish,fail);
+      else onError(new Error('capture-ended'));
+    };
+    recorder.start(250);
+  }catch(error){release();throw error;}
+  return {
+    stop:()=>new Promise((resolve,reject)=>{
+      if(stopped){reject(new Error('capture-ended'));return;}
+      finish=resolve;fail=reject;
+      try{recorder.stop();release();}catch(error){release();reject(error);}
+    }),
+    abort(){
+      stopped=true;pieces=[];recorder.ondataavailable=recorder.onstop=recorder.onerror=null;
+      try{if(recorder.state!=='inactive')recorder.stop();}catch{}
+      release();fail?.(new Error('cancelled'));
+    }
+  };
+}
+
+function hasSpeechSignal(audio){
+  if(audio.length<4000)return false;
+  let power=0;
+  for(const sample of audio){if(!Number.isFinite(sample))return false;power+=sample*sample;}
+  return Math.sqrt(power/audio.length)>0.001;
+}
+
+function createLocalVoiceInput({append,onUpdate,engine=createLocalTranscriber(),capture=captureSpeechAudio,schedule=setTimeout,cancel=clearTimeout}){
+  let session=0,phase='idle',status='Нажми микрофон, продиктуй фразу и нажми ещё раз. Первый запуск загрузит модуль распознавания.',recording=null,timer=null,disposed=false;
+  const active=()=>phase!=='idle';
+  const publish=()=>{if(!disposed)onUpdate({supported:true,local:true,active:active(),phase,status,interim:''});};
+  const clear=()=>{if(timer!==null){cancel(timer);timer=null;}};
+  function finish(message,reset=false){
+    session++;clear();recording?.abort();recording=null;
+    if(reset)engine.cancel();
+    phase='idle';status=message;publish();
+  }
+  function deadline(ms,message){clear();timer=schedule(()=>finish(message,true),ms);}
+  async function start(){
+    if(disposed||active())return;
+    const id=++session;const valid=()=>!disposed&&session===id;
+    phase='loading';status='Загружаю модуль распознавания… При первом запуске это может занять время. Микрофон пока выключен.';publish();
+    deadline(180000,'Не удалось загрузить распознавание. Проверь интернет и нажми микрофон ещё раз.');
+    try{
+      const files=new Map();let shown=0;
+      await engine.load(p=>{
+        if(!valid())return;files.set(p.file,p.loaded||0);
+        const mb=Math.floor([...files.values()].reduce((a,b)=>a+b,0)/1048576);
+        if(mb>shown){shown=mb;status='Загружаю модуль распознавания… '+mb+' МБ. Микрофон пока выключен.';publish();}
+      });
+      if(!valid())return;
+      clear();phase='starting';status='Разреши доступ к микрофону, если браузер спросит.';publish();
+      deadline(30000,'Микрофон не включился. Разреши доступ к нему и попробуй снова.');
+      const handle=await capture(()=>{if(valid())finish('Запись прервалась. Проверь микрофон и попробуй ещё раз.',true);});
+      if(!valid()){handle.abort();return;}
+      recording=handle;clear();phase='listening';status='Говори… Нажми микрофон ещё раз или «Найти», когда закончишь. До 30 секунд.';publish();
+      timer=schedule(stop,30000);
+    }catch(error){
+      if(!valid())return;
+      finish(phase==='loading'?'Не удалось загрузить модуль распознавания. Проверь интернет и повтори попытку.':
+        error.name==='NotAllowedError'?'Доступ к микрофону запрещён. Разреши его в настройках сайта и попробуй снова.':
+        error.name==='NotFoundError'?'Микрофон не найден. Подключи его и попробуй снова.':'Не удалось включить микрофон. Проверь, доступен ли он этому браузеру.',true);
+    }
+  }
+  async function stop(){
+    if(!active()||disposed)return;
+    if(phase!=='listening'){
+      if(phase!=='stopping')finish('Диктовка отменена. Написанный текст сохранён.',true);
+      return;
+    }
+    const id=session,valid=()=>!disposed&&session===id;
+    phase='stopping';status='Завершаю запись…';publish();
+    deadline(10000,'Не удалось завершить запись. Попробуй продиктовать ещё раз.');
+    try{
+      const audio=await recording.stop();if(!valid())return;
+      recording=null;
+      if(!hasSpeechSignal(audio)){finish('Не слышно речи. Проверь микрофон и продиктуй фразу ещё раз.');return;}
+      clear();phase='transcribing';status='Распознаю речь на устройстве… Микрофон уже выключен.';publish();
+      deadline(120000,'Распознавание заняло слишком много времени. Попробуй более короткую фразу.');
+      const text=String(await engine.transcribe(audio)||'').trim();if(!valid())return;
+      if(!text){finish('Речь не распознана. Попробуй произнести фразу отчётливее.');return;}
+      const full=append(text);
+      finish(full===false?'Достигнут предел 12 000 символов. Сократи текст, чтобы продолжить.':'Текст добавлен. Проверь его и нажми «Найти».');
+    }catch(error){if(valid())finish('Не удалось обработать запись. Нажми микрофон и попробуй ещё раз.',true);}
+  }
+  function destroy(){disposed=true;finish('',true);engine.destroy();}
+  publish();return {start,stop,destroy,get active(){return active();}};
+}
+
+const status=document.querySelector('#status'),result=document.querySelector('#result');
+document.querySelector('#run').onclick=async()=>{
+const engine=createLocalTranscriber();const started=performance.now();
+try{
+status.textContent='Загружаю модуль';
+await engine.load(p=>status.textContent='Загрузка: '+p.file+' '+Math.round(p.loaded/1048576)+' МБ');
+status.textContent='Модуль готов. Загружаю тестовую запись';
+const response=await fetch('https://huggingface.co/datasets/egnch/tiny-voca-ru-dataset/resolve/main/references/F3_s0.wav');
+if(!response.ok)throw Error('sample HTTP '+response.status);
+const audio=await decodeSpeechAudio(await response.blob());
+status.textContent='Распознаю '+(audio.length/16000).toFixed(2)+' секунд русской речи';
+const text=await engine.transcribe(audio);result.textContent=text;
+status.textContent='ГОТОВО за '+((performance.now()-started)/1000).toFixed(1)+' с';
+}catch(error){status.textContent='ОШИБКА: '+error.message;}finally{engine.destroy();}
+};
+</script>
